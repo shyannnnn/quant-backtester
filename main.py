@@ -1,48 +1,74 @@
-from analytics.metrics import print_summary, summarize
-from charts.plotter import plot_per_ticker_values, plot_portfolio, plot_price_and_mas
-from data.loader import download_panel
-from engine.backtest import run_backtest
-from strategies.ma_crossover import generate_signals
+import yfinance as yf
+import pandas as pd
+import matplotlib.pyplot as plt
 
-TICKERS = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA"]
-START = "2020-01-01"
-END = "2026-01-01"
-INITIAL_CASH = 10_000
-FAST_MA = 10
-SLOW_MA = 50
+# CONFIG
+ticker = "AAPL"
+start = "2020-01-01"
+end = "2024-01-01"
+initial_cash = 10_000
 
+# STEP 1: DOWNLOAD STOCK DATA
+data = yf.download(ticker, start=start, end=end)
 
-def main() -> None:
-    prices = download_panel(
-        TICKERS,
-        start=START,
-        end=END,
-        save_dir="data",
-    )
+# yfinance returns MultiIndex columns; flatten to Close, High, Low, ...
+if isinstance(data.columns, pd.MultiIndex):
+    data.columns = data.columns.get_level_values(0)
 
-    signals = generate_signals(prices, fast=FAST_MA, slow=SLOW_MA)
-    result = run_backtest(prices, signals, initial_cash=INITIAL_CASH)
+# STEP 2: SAVE DATA
+data.to_csv("data/aapl.csv")
 
-    metrics = summarize(result)
-    print_summary(metrics)
+# STEP 3: MOVING AVERAGES
+data["MA_10"] = data["Close"].rolling(window=10).mean()
+data["MA_50"] = data["Close"].rolling(window=50).mean()
 
-    plot_portfolio(
-        result.portfolio,
-        save_path="charts/portfolio.png",
-    )
-    plot_per_ticker_values(
-        result,
-        save_path="charts/per_ticker.png",
-    )
-    # Optional: price + MA chart for the first ticker only
-    plot_price_and_mas(
-        prices[TICKERS[0]],
-        ticker=TICKERS[0],
-        fast=FAST_MA,
-        slow=SLOW_MA,
-        save_path=f"charts/{TICKERS[0].lower()}_price_mas.png",
-    )
+# STEP 4: SIGNALS
+data["Signal"] = 0
+data.loc[data["MA_10"] > data["MA_50"], "Signal"] = 1
+data.loc[data["MA_10"] < data["MA_50"], "Signal"] = -1
 
+# STEP 5: BACKTEST (all-in / all-out)
+cash = initial_cash
+shares = 0.0
+portfolio_values = []
 
-if __name__ == "__main__":
-    main()
+for i in range(len(data)):
+    signal = data["Signal"].iloc[i]
+    price = data["Close"].iloc[i]
+
+    if signal == 1 and cash > 0:
+        shares = cash / price
+        cash = 0
+    elif signal == -1 and shares > 0:
+        cash = shares * price
+        shares = 0
+
+    portfolio_values.append(cash + shares * price)
+
+data["Portfolio_Value"] = portfolio_values
+
+# STEP 6: RESULTS
+final_value = data["Portfolio_Value"].iloc[-1]
+total_return = ((final_value - initial_cash) / initial_cash) * 100
+
+print(f"Final Portfolio Value: ${final_value:.2f}")
+print(f"Total Return: {total_return:.2f}%")
+
+# STEP 7: PLOTS
+plt.figure(figsize=(14, 7))
+plt.plot(data.index, data["Close"], label="AAPL Close")
+plt.plot(data.index, data["MA_10"], label="10-Day MA")
+plt.plot(data.index, data["MA_50"], label="50-Day MA")
+plt.title("AAPL Moving Average Strategy")
+plt.xlabel("Date")
+plt.ylabel("Price")
+plt.legend()
+plt.show()
+
+plt.figure(figsize=(14, 7))
+plt.plot(data.index, data["Portfolio_Value"], label="Portfolio Value")
+plt.title("Portfolio Performance")
+plt.xlabel("Date")
+plt.ylabel("Portfolio Value")
+plt.legend()
+plt.show()
