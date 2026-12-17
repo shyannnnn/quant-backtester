@@ -1,8 +1,15 @@
-"""Portfolio simulation with a configurable fill model."""
+"""Long-only portfolio simulation with a configurable fill model."""
 
 from typing import Literal
 
 import pandas as pd
+
+from engine.fills import (
+    buy_fill_price,
+    execution_series,
+    sell_fill_price,
+    validate_book,
+)
 
 ExecutionModel = Literal["next_open", "same_close"]
 
@@ -17,10 +24,10 @@ def run_backtest(
     commission_rate: float = 0.001,
     slippage_bps: float = 5.0,
 ) -> pd.DataFrame:
-    """Simulate an all-in / all-out book from a daily close signal.
+    """Simulate an all-in / all-out long-only book from a daily close signal.
 
     Signal 1 means go long. Signal -1 means go to cash. Signal 0 holds.
-    The engine does not short.
+    The engine does not short. This function is the original long-only book.
 
     next_open (default):
         The close of day t is only used to form the signal. The trade is
@@ -34,29 +41,20 @@ def run_backtest(
         commission_rate is a fraction of trade notional taken on each fill.
         Buys are sized so cash covers fill plus commission.
     """
-    if execution not in ("next_open", "same_close"):
-        raise ValueError("execution must be 'next_open' or 'same_close'.")
-    if price_col not in data.columns or signal_col not in data.columns:
-        raise ValueError(f"Backtest data needs {price_col!r} and {signal_col!r} columns.")
-    if execution == "next_open" and open_col not in data.columns:
-        raise ValueError(f"next_open fills need an {open_col!r} column.")
-    if initial_cash <= 0:
-        raise ValueError("initial_cash must be positive.")
-    if commission_rate < 0:
-        raise ValueError("commission_rate cannot be negative.")
-    if slippage_bps < 0:
-        raise ValueError("slippage_bps cannot be negative.")
+    validate_book(
+        data,
+        initial_cash,
+        execution,
+        commission_rate,
+        slippage_bps,
+        price_col,
+        open_col,
+        signal_col,
+    )
 
     out = data.copy()
     slippage = slippage_bps / 10_000.0
-
-    if execution == "next_open":
-        # Close-t signal is not tradable until the next session's open.
-        exec_signal = out[signal_col].shift(1).fillna(0)
-        fill_base = out[open_col]
-    else:
-        exec_signal = out[signal_col]
-        fill_base = out[price_col]
+    exec_signal, fill_base = execution_series(out, execution, signal_col, price_col, open_col)
 
     cash = float(initial_cash)
     shares = 0.0
@@ -65,47 +63,80 @@ def run_backtest(
     share_path = []
     trades = []
     fill_prices = []
+    fill_bases = []
     fees = []
+    slippage_costs = []
+    fills: list[dict] = []
 
     for i in range(len(out)):
         signal = exec_signal.iloc[i]
         mark_price = out[price_col].iloc[i]
-        base_price = fill_base.iloc[i]
+        base_price = float(fill_base.iloc[i])
+        ts = out.index[i]
         trade = 0
         fill_price = float("nan")
         fee = 0.0
+        slip_cost = 0.0
 
         if signal == 1 and cash > 0:
-            fill_price = float(base_price) * (1.0 + slippage)
+            fill_price = buy_fill_price(base_price, slippage)
             cost_per_share = fill_price * (1.0 + commission_rate)
-            if cost_per_share <= 0:
-                raise ValueError("Fill price must be positive on a buy.")
             shares = cash / cost_per_share
             fee = shares * fill_price * commission_rate
+            slip_cost = shares * (fill_price - base_price)
             cash = 0.0
             trade = 1
+            fills.append(
+                {
+                    "date": ts,
+                    "action": "open_long",
+                    "shares": shares,
+                    "raw_price": base_price,
+                    "fill_price": fill_price,
+                    "commission": fee,
+                    "slippage": slip_cost,
+                }
+            )
         elif signal == -1 and shares > 0:
-            fill_price = float(base_price) * (1.0 - slippage)
-            if fill_price <= 0:
-                raise ValueError("Fill price must be positive on a sell.")
-            gross = shares * fill_price
+            qty = shares
+            fill_price = sell_fill_price(base_price, slippage)
+            gross = qty * fill_price
             fee = gross * commission_rate
+            slip_cost = qty * (base_price - fill_price)
             cash = gross - fee
             shares = 0.0
             trade = -1
+            fills.append(
+                {
+                    "date": ts,
+                    "action": "close_long",
+                    "shares": qty,
+                    "raw_price": base_price,
+                    "fill_price": fill_price,
+                    "commission": fee,
+                    "slippage": slip_cost,
+                }
+            )
 
         cash_path.append(cash)
         share_path.append(shares)
         trades.append(trade)
         fill_prices.append(fill_price)
+        fill_bases.append(base_price)
         fees.append(fee)
+        slippage_costs.append(slip_cost)
         portfolio_values.append(cash + shares * mark_price)
 
     out["Exec_Signal"] = exec_signal.to_numpy()
     out["Trade"] = trades
+    out["Fill_Base"] = fill_bases
     out["Fill_Price"] = fill_prices
     out["Fee"] = fees
+    out["Slippage_Cost"] = slippage_costs
+    out["Borrow_Cost"] = 0.0
     out["Cash"] = cash_path
     out["Shares"] = share_path
     out["Portfolio_Value"] = portfolio_values
+    out.attrs["fills"] = pd.DataFrame(fills)
+    out.attrs["strategy"] = "long_only"
     return out

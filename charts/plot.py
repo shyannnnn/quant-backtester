@@ -25,22 +25,22 @@ def plot_price_and_averages(
         if not buys.empty:
             plt.scatter(
                 buys.index,
-                buys["Close"],
+                buys["Fill_Price"] if "Fill_Price" in buys else buys["Close"],
                 marker="^",
                 color="green",
                 s=60,
                 zorder=5,
-                label="Buy (next open)",
+                label="Buy fill",
             )
         if not sells.empty:
             plt.scatter(
                 sells.index,
-                sells["Close"],
+                sells["Fill_Price"] if "Fill_Price" in sells else sells["Close"],
                 marker="v",
                 color="red",
                 s=60,
                 zorder=5,
-                label="Sell (next open)",
+                label="Sell fill",
             )
 
     plt.title(f"{ticker} Moving Average Strategy")

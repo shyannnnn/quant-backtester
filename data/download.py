@@ -6,9 +6,20 @@ import pandas as pd
 import yfinance as yf
 
 
-def download_prices(ticker: str, start: str, end: str) -> pd.DataFrame:
-    """Download daily prices and return a frame with flat OHLCV columns."""
-    data = yf.download(ticker, start=start, end=end, progress=False)
+def download_prices(
+    ticker: str,
+    start: str,
+    end: str,
+    auto_adjust: bool = True,
+) -> pd.DataFrame:
+    """Download daily prices with an explicit Yahoo Finance adjustment policy."""
+    data = yf.download(
+        ticker,
+        start=start,
+        end=end,
+        progress=False,
+        auto_adjust=auto_adjust,
+    )
     if data.empty:
         raise ValueError(f"No price data returned for {ticker} from {start} to {end}.")
 

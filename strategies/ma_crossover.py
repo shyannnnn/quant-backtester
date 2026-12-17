@@ -1,5 +1,7 @@
 """Moving-average crossover signals."""
 
+from numbers import Integral
+
 import pandas as pd
 
 
@@ -15,6 +17,15 @@ def moving_average_crossover(
     -1 when it is below, and 0 when they are equal or not yet defined.
     The engine treats 1 as go long and -1 as go to cash. It does not short.
     """
+    if (
+        isinstance(fast, bool)
+        or isinstance(slow, bool)
+        or not isinstance(fast, Integral)
+        or not isinstance(slow, Integral)
+        or fast <= 0
+        or slow <= 0
+    ):
+        raise ValueError("fast and slow windows must be positive integers.")
     if fast >= slow:
         raise ValueError(f"fast window ({fast}) must be shorter than slow window ({slow}).")
     if price_col not in data.columns:
